@@ -80,7 +80,16 @@ def _capath_contains_certs(capath: str) -> bool:
     """Check whether capath exists and contains certs in the expected format."""
     if not os.path.isdir(capath):
         return False
-    return any(_HASHED_CERT_FILENAME_RE.match(name) for name in os.listdir(capath))
+    for name in os.listdir(capath):
+        if not _HASHED_CERT_FILENAME_RE.fullmatch(name):
+            continue
+        lowercase_name = name.lower()
+        # OpenSSL looks up lowercase hashes, including on case-insensitive filesystems.
+        if name == lowercase_name or os.path.isfile(
+            os.path.join(capath, lowercase_name)
+        ):
+            return True
+    return False
 
 
 def _verify_peercerts_impl(
