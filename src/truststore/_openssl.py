@@ -35,9 +35,14 @@ def _configure_context(ctx: ssl.SSLContext) -> typing.Iterator[None]:
         defaults.openssl_cafile_env in os.environ
         or defaults.openssl_capath_env in os.environ
         or defaults.cafile
-        or (defaults.capath and _capath_contains_certs(defaults.capath))
     ):
         ctx.set_default_verify_paths()
+    elif defaults.capath and _capath_contains_certs(defaults.capath):
+        # PyPy tries to open the missing default file before the directory.
+        try:
+            ctx.set_default_verify_paths()
+        except FileNotFoundError:
+            ctx.load_verify_locations(capath=defaults.capath)
     else:
         _load_alternate_certs(ctx, _CA_FILE_CANDIDATES)
 
@@ -58,8 +63,10 @@ def _load_alternate_certs(
             ctx.load_verify_locations(cafile=path)
             return
 
-    # Runtimes such as GraalPy can load roots without exposing CA paths.
-    ctx.load_default_certs()
+    # GraalPy can load roots without CA paths. PyPy can instead report
+    # that the default file is missing, leaving caller-provided roots intact.
+    with contextlib.suppress(FileNotFoundError):
+        ctx.load_default_certs()
 
 
 def load_cadir_to_cadata(cadir: str) -> str | None:
