@@ -1,13 +1,18 @@
 import datetime
+import platform
 import socket
 import ssl
+from pathlib import Path
 
 import pytest
+import trustme
 import urllib3
+from pytest_httpserver import HTTPServer
 from urllib3.exceptions import InsecureRequestWarning, SSLError
 
 import truststore
 from tests.conftest import NETWORK_TIMEOUT
+from truststore import _openssl
 
 
 def test_minimum_maximum_version(trustme_ca, httpserver):
@@ -92,3 +97,42 @@ def test_verify_mode_cert_none(trustme_ca, httpserver, httpserver_ssl_context):
     assert response.status == 200
     assert response.data == b"ok"
     assert len(w) == 1
+
+
+@pytest.mark.skipif(
+    platform.system() in ("Windows", "Darwin"), reason="Requires the OpenSSL backend"
+)
+def test_runtime_defaults_when_no_ca_paths_exist(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    trustme_ca: trustme.CA,
+    httpserver: HTTPServer,
+) -> None:
+    # Give the runtime a real CA, independent of the candidate bundle.
+    runtime = tmp_path / "runtime.pem"
+    trustme_ca.cert_pem.write_to_path(runtime)
+    monkeypatch.setenv("SSL_CERT_FILE", str(runtime))
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "missing"))
+
+    # An existing system bundle must keep its own trust policy.
+    bundle = tmp_path / "system.pem"
+    trustme.CA().cert_pem.write_to_path(bundle)
+    address = (httpserver.host, httpserver.port)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    _openssl._load_alternate_certs(ctx, [str(bundle)])
+
+    with (
+        socket.create_connection(address, timeout=NETWORK_TIMEOUT) as sock,
+        pytest.raises(ssl.SSLCertVerificationError),
+    ):
+        ctx.wrap_socket(sock, server_hostname="localhost").close()
+
+    bundle.unlink()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    _openssl._load_alternate_certs(ctx, [str(bundle)])
+
+    with (
+        socket.create_connection(address, timeout=NETWORK_TIMEOUT) as sock,
+        ctx.wrap_socket(sock, server_hostname="localhost"),
+    ):
+        pass

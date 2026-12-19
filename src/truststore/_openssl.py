@@ -35,23 +35,38 @@ def _configure_context(ctx: ssl.SSLContext) -> typing.Iterator[None]:
         defaults.openssl_cafile_env in os.environ
         or defaults.openssl_capath_env in os.environ
         or defaults.cafile
-        or (defaults.capath and _capath_contains_certs(defaults.capath))
     ):
         ctx.set_default_verify_paths()
+    elif defaults.capath and _capath_contains_certs(defaults.capath):
+        # PyPy tries to open the missing default file before the directory.
+        try:
+            ctx.set_default_verify_paths()
+        except FileNotFoundError:
+            ctx.load_verify_locations(capath=defaults.capath)
     else:
-        # Some Python distributions use OpenSSL built for a different
-        # filesystem layout. Try the system bundles in order.
-        for cafile_or_cadir in _CA_FILE_CANDIDATES:
-            if os.path.isdir(cafile_or_cadir):
-                cadata = load_cadir_to_cadata(cafile_or_cadir)
-                if cadata:
-                    ctx.load_verify_locations(cadata=cadata)
-                    break
-            elif os.path.isfile(cafile_or_cadir):
-                ctx.load_verify_locations(cafile=cafile_or_cadir)
-                break
+        _load_alternate_certs(ctx, _CA_FILE_CANDIDATES)
 
     yield
+
+
+def _load_alternate_certs(
+    ctx: ssl.SSLContext, candidates: typing.Iterable[str]
+) -> None:
+    """Try known system locations in order, then the runtime's default store."""
+    for path in candidates:
+        if os.path.isdir(path):
+            cadata = load_cadir_to_cadata(path)
+            if cadata:
+                ctx.load_verify_locations(cadata=cadata)
+                return
+        elif os.path.isfile(path):
+            ctx.load_verify_locations(cafile=path)
+            return
+
+    # GraalPy can load roots without CA paths. PyPy can instead report
+    # that the default file is missing, leaving caller-provided roots intact.
+    with contextlib.suppress(FileNotFoundError):
+        ctx.load_default_certs()
 
 
 def load_cadir_to_cadata(cadir: str) -> str | None:
