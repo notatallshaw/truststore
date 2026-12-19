@@ -39,19 +39,27 @@ def _configure_context(ctx: ssl.SSLContext) -> typing.Iterator[None]:
     ):
         ctx.set_default_verify_paths()
     else:
-        # Some Python distributions use OpenSSL built for a different
-        # filesystem layout. Try the system bundles in order.
-        for cafile_or_cadir in _CA_FILE_CANDIDATES:
-            if os.path.isdir(cafile_or_cadir):
-                cadata = load_cadir_to_cadata(cafile_or_cadir)
-                if cadata:
-                    ctx.load_verify_locations(cadata=cadata)
-                    break
-            elif os.path.isfile(cafile_or_cadir):
-                ctx.load_verify_locations(cafile=cafile_or_cadir)
-                break
+        _load_alternate_certs(ctx, _CA_FILE_CANDIDATES)
 
     yield
+
+
+def _load_alternate_certs(
+    ctx: ssl.SSLContext, candidates: typing.Iterable[str]
+) -> None:
+    """Try known system locations in order, then the runtime's default store."""
+    for path in candidates:
+        if os.path.isdir(path):
+            cadata = load_cadir_to_cadata(path)
+            if cadata:
+                ctx.load_verify_locations(cadata=cadata)
+                return
+        elif os.path.isfile(path):
+            ctx.load_verify_locations(cafile=path)
+            return
+
+    # Runtimes such as GraalPy can load roots without exposing CA paths.
+    ctx.load_default_certs()
 
 
 def load_cadir_to_cadata(cadir: str) -> str | None:
