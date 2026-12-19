@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import pathlib
 import ssl
@@ -175,8 +176,7 @@ async def mkcert_certs(mkcert: None) -> typing.AsyncIterator[CertFiles]:
 class Server:
     host: str
     port: int
-    _runner: web.AppRunner
-    _closed: bool = False
+    runner: web.AppRunner
 
     @property
     def base_url(self) -> str:
@@ -184,22 +184,52 @@ class Server:
 
     async def close(self) -> None:
         """Close the aiohttp runner and its active connections."""
-        if not self._closed:
-            await self._runner.cleanup()
-            self._closed = True
+        server = self.runner.server
+        if server is None:
+            return
+
+        # A pooled client can keep TLS shutdown waiting for the peer.
+        # Abort before cleanup clears the connections and the loop closes.
+        for connection in server.connections:
+            if connection.transport is not None:
+                connection.transport.abort()
+
+        await self.runner.cleanup()
+
+
+async def _handle_request(request: web.Request) -> web.Response:
+    assert request.scheme == "https"
+    return web.Response(status=200)
+
+
+@pytest.fixture
+def app() -> web.Application:
+    app = web.Application()
+    app.add_routes([web.get("/", _handle_request)])
+    return app
+
+
+@contextlib.asynccontextmanager
+async def serve(
+    app: web.Application, ctx: ssl.SSLContext
+) -> typing.AsyncGenerator[Server, None]:
+    # A zero keep-alive timeout can drop the transport before Server.close().
+    runner = web.AppRunner(app)
+    await runner.setup()
+    server = Server(host="localhost", port=9999, runner=runner)
+    site = web.TCPSite(runner, ssl_context=ctx, port=server.port)
+
+    try:
+        await site.start()
+        yield server
+    finally:
+        await server.close()
 
 
 @pytest_asyncio.fixture(scope="function")
-async def server(mkcert_certs: CertFiles) -> typing.AsyncIterator[Server]:
-    async def handler(request: web.Request) -> web.Response:
-        # Check the request was served over HTTPS.
-        assert request.scheme == "https"
-
-        return web.Response(status=200)
-
-    app = web.Application()
-    app.add_routes([web.get("/", handler)])
-
+async def server(
+    app: web.Application, mkcert_certs: CertFiles
+) -> typing.AsyncIterator[Server]:
     ctx = original_SSLContext(ssl.PROTOCOL_TLS_SERVER)
 
     # We use str(pathlib.Path) here because PyPy doesn't accept Path objects.
@@ -210,46 +240,14 @@ async def server(mkcert_certs: CertFiles) -> typing.AsyncIterator[Server]:
         keyfile=str(mkcert_certs.key_file),
     )
 
-    # we need keepalive_timeout=0
-    # see https://github.com/aio-libs/aiohttp/issues/5426
-    runner = web.AppRunner(app, keepalive_timeout=0)
-    await runner.setup()
-    port = 9999  # Arbitrary choice.
-    site = web.TCPSite(runner, ssl_context=ctx, port=port)
-
-    await site.start()
-    test_server = Server(host="localhost", port=port, _runner=runner)
-    try:
+    async with serve(app, ctx) as test_server:
         yield test_server
-    finally:
-        await test_server.close()
 
 
 @pytest_asyncio.fixture(scope="function")
-async def invalid_server() -> typing.AsyncIterator[Server]:
-    async def handler(request: web.Request) -> web.Response:
-        # Check the request was served over HTTPS.
-        assert request.scheme == "https"
-
-        return web.Response(status=200)
-
-    app = web.Application()
-    app.add_routes([web.get("/", handler)])
-
-    ctx = original_SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ca = trustme.CA()  # Deliberately not installed in trust store.
-    ca.issue_cert("localhost").configure_cert(ctx)
-
-    # we need keepalive_timeout=0
-    # see https://github.com/aio-libs/aiohttp/issues/5426
-    runner = web.AppRunner(app, keepalive_timeout=0)
-    await runner.setup()
-    port = 9999  # Arbitrary choice.
-    site = web.TCPSite(runner, ssl_context=ctx, port=port)
-
-    await site.start()
-    test_server = Server(host="localhost", port=port, _runner=runner)
-    try:
+async def invalid_server(
+    app: web.Application, httpserver_ssl_context: ssl.SSLContext
+) -> typing.AsyncIterator[Server]:
+    # The test CA is deliberately absent from the system store.
+    async with serve(app, httpserver_ssl_context) as test_server:
         yield test_server
-    finally:
-        await test_server.close()
