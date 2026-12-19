@@ -22,6 +22,11 @@ _CA_FILE_CANDIDATES = [
     "/system/etc/security/cacerts",
 ]
 
+# OpenSSL 3.0 also scans its default directory through the store loader.
+# It accepts mixed-case hashes and decimal suffixes, including CRL names.
+# https://github.com/openssl/openssl/blob/openssl-3.0.13/providers/implementations/storemgmt/file_store.c#L575-L634
+_CAPATH_ENTRY_RE = re.compile(r"[0-9a-fA-F]{8}\.r?[0-9]+")
+
 _HASHED_CERT_FILENAME_RE = re.compile(r"^[0-9a-fA-F]{8}\.[0-9]$")
 
 
@@ -77,19 +82,11 @@ def load_cadir_to_cadata(cadir: str) -> str | None:
 
 
 def _capath_contains_certs(capath: str) -> bool:
-    """Check whether capath exists and contains certs in the expected format."""
+    """Check whether OpenSSL might use this directory for verification."""
     if not os.path.isdir(capath):
         return False
-    for name in os.listdir(capath):
-        if not _HASHED_CERT_FILENAME_RE.fullmatch(name):
-            continue
-        lowercase_name = name.lower()
-        # OpenSSL looks up lowercase hashes, including on case-insensitive filesystems.
-        if name == lowercase_name or os.path.isfile(
-            os.path.join(capath, lowercase_name)
-        ):
-            return True
-    return False
+
+    return any(_CAPATH_ENTRY_RE.fullmatch(name) for name in os.listdir(capath))
 
 
 def _verify_peercerts_impl(
