@@ -4,6 +4,8 @@ import re
 import ssl
 import typing
 
+from ._ssl_constants import _original_SSLContext
+
 # candidates based on https://github.com/tiran/certifi-system-store by Christian Heimes
 _CA_FILE_CANDIDATES = [
     # Alpine, Arch, Fedora 34-43, OpenWRT, RHEL 9-10, BSD
@@ -28,6 +30,45 @@ _CA_FILE_CANDIDATES = [
 _CAPATH_ENTRY_RE = re.compile(r"[0-9a-fA-F]{8}\.r?[0-9]+")
 
 _HASHED_CERT_FILENAME_RE = re.compile(r"^[0-9a-fA-F]{8}\.[0-9]$")
+
+
+def _is_system_store_empty() -> bool:
+    paths = ssl.get_default_verify_paths()
+    if (
+        paths.openssl_cafile_env in os.environ
+        or paths.openssl_capath_env in os.environ
+        or paths.cafile
+    ):
+        return False
+
+    # The filtered paths can hide permission errors. Check the original
+    # locations and the same alternatives used for TLS connections.
+    candidates = (paths.openssl_cafile, *_CA_FILE_CANDIDATES)
+    if _has_ca_source(paths.openssl_capath, candidates):
+        return False
+
+    # A runtime can provide roots without exposing any filesystem paths.
+    ctx = _original_SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    with contextlib.suppress(FileNotFoundError):
+        ctx.load_default_certs()
+    return ctx.cert_store_stats()["x509"] == 0
+
+
+def _has_ca_source(capath: str, candidates: typing.Iterable[str]) -> bool:
+    if capath and _capath_contains_certs(capath):
+        return True
+
+    for path in candidates:
+        if not path:
+            continue
+
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            continue
+        return True
+
+    return False
 
 
 @contextlib.contextmanager
@@ -83,10 +124,12 @@ def load_cadir_to_cadata(cadir: str) -> str | None:
 
 def _capath_contains_certs(capath: str) -> bool:
     """Check whether OpenSSL might use this directory for verification."""
-    if not os.path.isdir(capath):
+    try:
+        names = os.listdir(capath)
+    except FileNotFoundError:
         return False
 
-    return any(_CAPATH_ENTRY_RE.fullmatch(name) for name in os.listdir(capath))
+    return any(_CAPATH_ENTRY_RE.fullmatch(name) for name in names)
 
 
 def _verify_peercerts_impl(
