@@ -14,12 +14,20 @@ from ._ssl_constants import (
     _truststore_SSLContext_super_class,
 )
 
+_check_store: typing.Callable[[], bool] | None = None
+
 if platform.system() == "Windows":
     from ._windows import _configure_context, _verify_peercerts_impl
 elif platform.system() == "Darwin":
     from ._macos import _configure_context, _verify_peercerts_impl
 else:
-    from ._openssl import _configure_context, _verify_peercerts_impl
+    from ._openssl import (
+        _configure_context,
+        _is_system_store_empty,
+        _verify_peercerts_impl,
+    )
+
+    _check_store = _is_system_store_empty
 
 if typing.TYPE_CHECKING:
     from typing_extensions import Buffer
@@ -27,6 +35,16 @@ if typing.TYPE_CHECKING:
 # From typeshed/stdlib/ssl.pyi
 _StrOrBytesPath: typing.TypeAlias = str | bytes | os.PathLike[str] | os.PathLike[bytes]
 _PasswordType: typing.TypeAlias = str | bytes | typing.Callable[[], str | bytes]
+
+
+def is_system_store_empty() -> bool:
+    """Return True only if no default source or runtime roots were found.
+
+    Native verifiers, explicit paths and possible CA sources return False.
+    Inspection errors propagate to the caller. This check cannot determine
+    whether an empty store is intentional.
+    """
+    return _check_store is not None and _check_store()
 
 
 def inject_into_ssl() -> None:
