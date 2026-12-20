@@ -27,23 +27,20 @@ _HASHED_CERT_FILENAME_RE = re.compile(r"^[0-9a-fA-F]{8}\.[0-9]$")
 
 @contextlib.contextmanager
 def _configure_context(ctx: ssl.SSLContext) -> typing.Iterator[None]:
-    # First, check whether the default locations from OpenSSL
-    # seem like they will give us a usable set of CA certs.
-    # ssl.get_default_verify_paths already takes care of:
-    # - getting cafile from either the SSL_CERT_FILE env var
-    #   or the path configured when OpenSSL was compiled,
-    #   and verifying that that path exists
-    # - getting capath from either the SSL_CERT_DIR env var
-    #   or the path configured when OpenSSL was compiled,
-    #   and verifying that that path exists
-    # In addition we'll check whether capath appears to contain certs.
     defaults = ssl.get_default_verify_paths()
-    if defaults.cafile or (defaults.capath and _capath_contains_certs(defaults.capath)):
+
+    # Python filters out missing paths and treats a directory list as one
+    # path. Let OpenSSL interpret either override, even an empty value.
+    if (
+        defaults.openssl_cafile_env in os.environ
+        or defaults.openssl_capath_env in os.environ
+        or defaults.cafile
+        or (defaults.capath and _capath_contains_certs(defaults.capath))
+    ):
         ctx.set_default_verify_paths()
     else:
-        # cafile from OpenSSL doesn't exist and capath from OpenSSL doesn't
-        # contain certs. If the path is a directory, load the PEM files in
-        # that directory; if it's a single file, load it as a file.
+        # Some Python distributions use OpenSSL built for a different
+        # filesystem layout. Try the system bundles in order.
         for cafile_or_cadir in _CA_FILE_CANDIDATES:
             if os.path.isdir(cafile_or_cadir):
                 cadata = load_cadir_to_cadata(cafile_or_cadir)
