@@ -8,7 +8,7 @@ truststore.inject_into_ssl()
 
 import requests
 
-resp = requests.request("GET", "https://localhost:9999")
+resp = requests.request("GET", sys.argv[1])
 assert resp.status_code == 200
 
 sys.exit(resp.status_code)

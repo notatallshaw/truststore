@@ -12,6 +12,13 @@ from tests.conftest import Server
 
 
 @pytest.mark.asyncio
+async def test_servers_use_distinct_ports(
+    server: Server, invalid_server: Server
+) -> None:
+    assert server.address != invalid_server.address
+
+
+@pytest.mark.asyncio
 async def test_urllib3_custom_ca(server: Server) -> None:
     def test_urllib3():
         ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

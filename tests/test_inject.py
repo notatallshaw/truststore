@@ -90,22 +90,18 @@ async def test_urllib3_works_with_inject(server: Server) -> None:
 
 @pytest.mark.asyncio
 async def test_aiohttp_works_with_inject(server: Server) -> None:
-    # We completely isolate the requests module because
-    # pytest or some other part of our test infra is messing
-    # with the order it's loaded into modules.
+    # Start a fresh interpreter so injection happens before importing aiohttp.
     script = str(pathlib.Path(__file__).parent / "aiohttp_with_inject.py")
-    proc = await asyncio.create_subprocess_exec(sys.executable, script)
+    proc = await asyncio.create_subprocess_exec(sys.executable, script, server.base_url)
     await proc.wait()
     assert proc.returncode == 200
 
 
 @pytest.mark.asyncio
 async def test_requests_works_with_inject(server: Server) -> None:
-    # We completely isolate the requests module because
-    # pytest or some other part of our test infra is messing
-    # with the order it's loaded into modules.
+    # Start a fresh interpreter so injection happens before importing requests.
     script = str(pathlib.Path(__file__).parent / "requests_with_inject.py")
-    proc = await asyncio.create_subprocess_exec(sys.executable, script)
+    proc = await asyncio.create_subprocess_exec(sys.executable, script, server.base_url)
     await proc.wait()
     assert proc.returncode == 200
 

@@ -12,7 +12,7 @@ import aiohttp
 
 async def main():
     async with aiohttp.ClientSession() as client:
-        resp = await client.get("https://localhost:9999")
+        resp = await client.get(sys.argv[1])
         assert resp.status == 200
         sys.exit(resp.status)
 
