@@ -33,7 +33,7 @@ def _check_runtime() -> None:
 
 _check_runtime()
 
-from ._api import SSLContext, extract_from_ssl, inject_into_ssl
+from ._api import SSLContext, extract_from_ssl, inject_into_ssl, is_system_store_empty
 
-__all__ = ["SSLContext", "extract_from_ssl", "inject_into_ssl"]
+__all__ = ["SSLContext", "extract_from_ssl", "inject_into_ssl", "is_system_store_empty"]
 __version__ = "0.10.5"

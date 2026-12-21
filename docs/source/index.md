@@ -178,6 +178,22 @@ truststore.inject_into_ssl()
 resp = requests.request("GET", "https://example.com")
 ```
 
+### Checking for missing CA certificates
+
+`truststore.is_system_store_empty()` returns `True` only if truststore
+finds no system CA source and Python loads no default certificates.
+It checks the system independently of any existing `SSLContext`.
+
+A `False` result doesn't guarantee that a connection will succeed.
+A CA file, a hashed filename in a CA directory, or an explicit setting
+for `SSL_CERT_FILE` or `SSL_CERT_DIR` is enough to return `False`.
+Windows and macOS always return `False` because they check trust at
+connection time.
+
+Use this check for diagnostics only. An empty store may be intentional.
+Inaccessible paths may raise `OSError` or appear to be missing.
+Don't retry a failed certificate check with additional roots.
+
 ## Prior art
 
 * [pip v22.2 with support for `--use-feature=truststore`](https://discuss.python.org/t/announcement-pip-22-2-release/17543)

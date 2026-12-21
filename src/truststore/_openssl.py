@@ -4,6 +4,8 @@ import re
 import ssl
 import typing
 
+from ._ssl_constants import _original_SSLContext
+
 # candidates based on https://github.com/tiran/certifi-system-store by Christian Heimes
 _CA_FILE_CANDIDATES = [
     # Alpine, Arch, Fedora 34-43, OpenWRT, RHEL 9-10, BSD
@@ -46,6 +48,39 @@ class _DefaultPaths(typing.NamedTuple):
     cafile: _FileIdentity | None
     capath: str | None
     directory_override: str | None
+
+
+def _is_system_store_empty() -> bool:
+    paths = ssl.get_default_verify_paths()
+    if (
+        paths.openssl_cafile_env in os.environ
+        or paths.openssl_capath_env in os.environ
+        or paths.cafile
+    ):
+        return False
+
+    # The filtered paths can hide permission errors. Check the original
+    # locations and the same alternatives used for TLS connections.
+    capath = paths.capath or paths.openssl_capath
+    if capath and _capath_contains_certs(capath):
+        return False
+
+    for path in (paths.openssl_cafile, *_CA_FILE_CANDIDATES):
+        if not path:
+            continue
+
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            continue
+        return False
+
+    # A runtime can provide roots without exposing any filesystem paths.
+    ctx = _original_SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    with contextlib.suppress(FileNotFoundError):
+        ctx.load_default_certs()
+
+    return ctx.cert_store_stats()["x509"] == 0
 
 
 @contextlib.contextmanager
@@ -180,10 +215,12 @@ def load_cadir_to_cadata(cadir: str) -> str | None:
 
 def _capath_contains_certs(capath: str) -> bool:
     """Check whether OpenSSL might use this directory for verification."""
-    if not os.path.isdir(capath):
+    try:
+        entries = os.scandir(capath)
+    except FileNotFoundError:
         return False
 
-    with os.scandir(capath) as entries:
+    with entries:
         return any(_CAPATH_ENTRY_RE.fullmatch(entry.name) for entry in entries)
 
 
