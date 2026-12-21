@@ -21,12 +21,13 @@ from truststore import _api
 socket.setdefaulttimeout(10)
 
 
-def wrap_and_close_sockets(ctx: truststore.SSLContext, host: str, port: int) -> None:
+def wrap_and_close_sockets(ctx: truststore.SSLContext, server: Server) -> None:
+    # On Windows, resolving localhost can try IPv6 first on every connection.
     for _ in range(100):
         sock = None
         try:
-            sock = socket.create_connection((host, port))
-            sock = ctx.wrap_socket(sock, server_hostname=host)
+            sock = socket.create_connection(server.address)
+            sock = ctx.wrap_socket(sock, server_hostname=server.host)
         finally:
             if sock:
                 sock.close()
@@ -37,9 +38,7 @@ async def test_threading(server):
     def run_threads():
         ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         threads = [
-            threading.Thread(
-                target=wrap_and_close_sockets, args=(ctx, server.host, server.port)
-            )
+            threading.Thread(target=wrap_and_close_sockets, args=(ctx, server))
             for _ in range(16)
         ]
         for t in threads:
@@ -126,7 +125,7 @@ def test_threading_wrap_bio():
 
 def handshake_on_connect(ctx: ssl.SSLContext, server: Server) -> None:
     # wrap_socket() on a connected socket, handshake during wrap.
-    sock = socket.create_connection((server.host, server.port))
+    sock = socket.create_connection(server.address)
     try:
         ctx.wrap_socket(sock, server_hostname=server.host).close()
     finally:
@@ -135,7 +134,7 @@ def handshake_on_connect(ctx: ssl.SSLContext, server: Server) -> None:
 
 def handshake_deferred(ctx: ssl.SSLContext, server: Server) -> None:
     # wrap_socket(do_handshake_on_connect=False), then explicit do_handshake().
-    sock = socket.create_connection((server.host, server.port))
+    sock = socket.create_connection(server.address)
     try:
         tls = ctx.wrap_socket(
             sock, server_hostname=server.host, do_handshake_on_connect=False
@@ -154,7 +153,7 @@ def handshake_wrap_then_connect(ctx: ssl.SSLContext, server: Server) -> None:
     try:
         tls = ctx.wrap_socket(sock, server_hostname=server.host)
         try:
-            tls.connect((server.host, server.port))
+            tls.connect(server.address)
         finally:
             tls.close()
     finally:
@@ -163,7 +162,7 @@ def handshake_wrap_then_connect(ctx: ssl.SSLContext, server: Server) -> None:
 
 def handshake_bio(ctx: ssl.SSLContext, server: Server) -> None:
     # wrap_bio() + do_handshake() driven over a plain socket
-    sock = socket.create_connection((server.host, server.port))
+    sock = socket.create_connection(server.address)
     try:
         incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         obj = ctx.wrap_bio(incoming, outgoing, server_hostname=server.host)

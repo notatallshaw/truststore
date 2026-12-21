@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import pathlib
 import ssl
@@ -174,13 +175,13 @@ async def mkcert_certs(mkcert: None) -> typing.AsyncIterator[CertFiles]:
 @dataclass
 class Server:
     host: str
-    port: int
+    address: tuple[str, int]
     _runner: web.AppRunner
     _closed: bool = False
 
     @property
     def base_url(self) -> str:
-        return f"https://{self.host}:{self.port}"
+        return f"https://{self.host}:{self.address[1]}"
 
     async def close(self) -> None:
         """Close the aiohttp runner and its active connections."""
@@ -189,8 +190,8 @@ class Server:
             self._closed = True
 
 
-@pytest_asyncio.fixture(scope="function")
-async def server(mkcert_certs: CertFiles) -> typing.AsyncIterator[Server]:
+@contextlib.asynccontextmanager
+async def _serve(ctx: ssl.SSLContext) -> typing.AsyncGenerator[Server, None]:
     async def handler(request: web.Request) -> web.Response:
         # Check the request was served over HTTPS.
         assert request.scheme == "https"
@@ -203,6 +204,24 @@ async def server(mkcert_certs: CertFiles) -> typing.AsyncIterator[Server]:
     app = web.Application()
     app.add_routes([web.get("/", handler)])
 
+    # we need keepalive_timeout=0
+    # see https://github.com/aio-libs/aiohttp/issues/5426
+    runner = web.AppRunner(app, keepalive_timeout=0)
+    await runner.setup()
+
+    # Bind one loopback address so IPv4 and IPv6 can't get different ports.
+    server = Server(host="localhost", address=("127.0.0.1", 0), _runner=runner)
+    site = web.TCPSite(runner, *server.address, ssl_context=ctx)
+    try:
+        await site.start()
+        server.address = runner.addresses[0]
+        yield server
+    finally:
+        await server.close()
+
+
+@pytest_asyncio.fixture(scope="function")
+async def server(mkcert_certs: CertFiles) -> typing.AsyncIterator[Server]:
     ctx = original_SSLContext(ssl.PROTOCOL_TLS_SERVER)
 
     # We use str(pathlib.Path) here because PyPy doesn't accept Path objects.
@@ -213,46 +232,15 @@ async def server(mkcert_certs: CertFiles) -> typing.AsyncIterator[Server]:
         keyfile=str(mkcert_certs.key_file),
     )
 
-    # we need keepalive_timeout=0
-    # see https://github.com/aio-libs/aiohttp/issues/5426
-    runner = web.AppRunner(app, keepalive_timeout=0)
-    await runner.setup()
-    port = 9999  # Arbitrary choice.
-    site = web.TCPSite(runner, ssl_context=ctx, port=port)
-
-    await site.start()
-    test_server = Server(host="localhost", port=port, _runner=runner)
-    try:
+    async with _serve(ctx) as test_server:
         yield test_server
-    finally:
-        await test_server.close()
 
 
 @pytest_asyncio.fixture(scope="function")
 async def invalid_server() -> typing.AsyncIterator[Server]:
-    async def handler(request: web.Request) -> web.Response:
-        # Check the request was served over HTTPS.
-        assert request.scheme == "https"
-
-        return web.Response(status=200)
-
-    app = web.Application()
-    app.add_routes([web.get("/", handler)])
-
     ctx = original_SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ca = trustme.CA()  # Deliberately not installed in trust store.
     ca.issue_cert("localhost").configure_cert(ctx)
 
-    # we need keepalive_timeout=0
-    # see https://github.com/aio-libs/aiohttp/issues/5426
-    runner = web.AppRunner(app, keepalive_timeout=0)
-    await runner.setup()
-    port = 9999  # Arbitrary choice.
-    site = web.TCPSite(runner, ssl_context=ctx, port=port)
-
-    await site.start()
-    test_server = Server(host="localhost", port=port, _runner=runner)
-    try:
+    async with _serve(ctx) as test_server:
         yield test_server
-    finally:
-        await test_server.close()
